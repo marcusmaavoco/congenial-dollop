@@ -1,0 +1,158 @@
+# congenial-dollop: example stack for Loops
+#
+#   cp .env.example .env      # set APP_URL; passwords and keys are generated
+#   docker compose up -d
+#   docker compose logs app | grep "Log in with"     # first admin login
+#
+# Loops listens on 127.0.0.1:8080 (plain HTTP). Put your own reverse proxy
+# (Caddy, nginx, Traefik, Cloudflare Tunnel, ...) in front of it for HTTPS.
+
+name: ${COMPOSE_PROJECT_NAME:-loops}
+
+volumes:
+  loops-storage:   # uploaded media, OAuth keys, logs
+  loops-secrets:   # generated APP_KEY and passwords
+  mysql-data:      # database
+  redis-data:      # cache, sessions, queues
+
+networks:
+  # Databases only. internal: no internet access, nothing published.
+  db:
+    internal: true
+  # Where a reverse proxy reaches the app; also gives app, horizon and
+  # scheduler outbound internet (federation, mail, S3). To share it with a proxy
+  # container that already has a network, set PROXY_NETWORK=<its name> and
+  # PROXY_NETWORK_EXTERNAL=true in .env.
+  proxy:
+    name: ${PROXY_NETWORK:-loops-proxy}
+    external: ${PROXY_NETWORK_EXTERNAL:-false}
+
+x-loops: &loops
+  image: ${LOOPS_IMAGE:-ghcr.io/marcusmaavoco/congenial-dollop:latest}
+  build:
+    context: .
+    args:
+      LOOPS_VERSION: ${LOOPS_VERSION:-v1.0.0-beta.15}
+      VITE_APP_NAME: ${APP_NAME:-Loops}
+      VITE_APP_URL: ${APP_URL:-https://loops.example.com}
+      VITE_APP_LOOPS_EMAILS_SUPPORT: ${LOOPS_EMAILS_SUPPORT:-support@example.com}
+      VITE_APP_LOOPS_EMAILS_DMCA: ${LOOPS_EMAILS_DMCA:-dmca@example.com}
+  env_file: .env
+  restart: unless-stopped
+  volumes:
+    - loops-storage:/var/www/html/storage
+    - loops-secrets:/var/lib/loops-secrets:ro
+  networks: [db, proxy]
+
+services:
+  # One-shot. Runs on every `docker compose up`, then exits; everything else waits for it.
+  #  * Generates APP_KEY and the DB, Redis and admin passwords that are empty in
+  #    .env, and keeps them in the loops-secrets volume. Values set in .env win.
+  #  * Makes the storage volume owned by www-data (uid 33), even if something
+  #    wrote to it as root (exec -u root, a restored backup, ...).
+  init:
+    <<: *loops
+    user: root
+    entrypoint: ["loops-init"]
+    restart: "no"
+    volumes:
+      - loops-storage:/var/www/html/storage
+      - loops-secrets:/var/lib/loops-secrets
+    networks: [db]                 # needs no network; keep it off the internet
+    healthcheck:
+      disable: true
+
+  app:
+    <<: *loops
+    environment:
+      AUTORUN_ENABLED: "true"          # migrations, caches, first-run setup
+      AUTORUN_LARAVEL_MIGRATION: "true"
+      AUTORUN_LARAVEL_MIGRATION_TIMEOUT: "120"
+      TRUSTED_PROXY: ${TRUSTED_PROXY:-local}
+      NGINX_CLIENT_MAX_BODY_SIZE: ${UPLOAD_MAX_SIZE:-512M}
+      PHP_POST_MAX_SIZE: ${UPLOAD_MAX_SIZE:-512M}
+      PHP_UPLOAD_MAX_FILE_SIZE: ${UPLOAD_MAX_SIZE:-512M}
+    ports:
+      - "${LOOPS_BIND:-127.0.0.1}:${LOOPS_PORT:-8080}:8080"
+    depends_on:
+      init: { condition: service_completed_successfully }
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://127.0.0.1:8080/healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s           # first boot runs all migrations
+
+  horizon:
+    <<: *loops
+    command: ["php", "/var/www/html/artisan", "horizon"]
+    stop_signal: SIGTERM
+    stop_grace_period: 60s         # let running transcodes finish
+    depends_on:
+      app: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "healthcheck-horizon"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  scheduler:
+    <<: *loops
+    command: ["php", "/var/www/html/artisan", "schedule:work"]
+    stop_signal: SIGTERM
+    depends_on:
+      app: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "healthcheck-schedule"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE:-loops}
+      MYSQL_USER: ${DB_USERNAME:-loops}
+      MYSQL_PASSWORD_FILE: /var/lib/loops-secrets/db_password
+      MYSQL_ROOT_PASSWORD_FILE: /var/lib/loops-secrets/db_root_password
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - loops-secrets:/var/lib/loops-secrets:ro
+    networks: [db]
+    depends_on:
+      init: { condition: service_completed_successfully }
+    healthcheck:
+      # Succeeds without credentials once the real server accepts TCP connections.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Goes through docker-entrypoint.sh, which drops to the redis user.
+    command:
+      - sh
+      - -c
+      - exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$$(cat /var/lib/loops-secrets/redis_password)"
+    volumes:
+      - redis-data:/data
+      - loops-secrets:/var/lib/loops-secrets:ro
+    networks: [db]
+    depends_on:
+      init: { condition: service_completed_successfully }
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$(cat /var/lib/loops-secrets/redis_password)" redis-cli ping | grep -q PONG
+      interval: 10s
+      timeout: 5s
+      retries: 10

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="t">
+  <title id="t">congenial-dollop</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF6EE"/>
+      <stop offset="1" stop-color="#FFE6D4"/>
+    </linearGradient>
+    <radialGradient id="blob" cx=".38" cy=".3" r=".85">
+      <stop offset="0" stop-color="#FFA483"/>
+      <stop offset=".55" stop-color="#FF7A57"/>
+      <stop offset="1" stop-color="#E9553A"/>
+    </radialGradient>
+  </defs>
+
+  <!-- tile -->
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+
+  <!-- shadow -->
+  <ellipse cx="256" cy="420" rx="128" ry="16" fill="#E8B293" opacity=".5"/>
+
+  <!-- the dollop: one soft, slightly lopsided blob -->
+  <path d="M268 112c46 4 70 40 84 72 8 18 22 28 38 44 34 34 40 92 14 134-28 46-86 60-150 58-62-2-118-20-142-64-24-44-12-96 22-126 16-14 26-24 34-44 16-40 50-78 100-74z"
+        fill="url(#blob)"/>
+
+  <!-- gloss -->
+  <ellipse cx="190" cy="214" rx="34" ry="20" transform="rotate(-32 190 214)" fill="#FFFFFF" opacity=".35"/>
+  <circle cx="226" cy="180" r="9" fill="#FFFFFF" opacity=".35"/>
+
+  <!-- the loop: circular arrow around a play button -->
+  <g transform="translate(250 296)" fill="none" stroke="#FFF6EE" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M58 -22A62 62 0 1 0 54 30" stroke-width="16"/>
+    <path d="M70 -50L60 -18 28 -28" stroke-width="16"/>
+    <path d="M-14 -28v56l46 -28z" fill="#FFF6EE" stroke-width="10"/>
+  </g>
+</svg>

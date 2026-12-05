@@ -1,0 +1,47 @@
+#!/bin/sh
+###################################################
+# congenial-dollop: loops-init  (runs as root, one-shot "init" service)
+###################################################
+# 1. Generates any secret that is empty in .env and stores it in the
+#    loops-secrets volume, so it stays the same across restarts.
+#    A value set in .env always wins and is written to the volume too.
+# 2. Makes the storage volume owned by www-data (uid 33).
+set -eu
+
+SECRETS=/var/lib/loops-secrets
+STORAGE=/var/www/html/storage
+
+mkdir -p "$SECRETS"
+chmod 755 "$SECRETS"
+
+# ensure <file> <ENV_VAR> <php expression that prints a new value>
+ensure() {
+    file="$SECRETS/$1"
+    eval "value=\${$2:-}"
+    if [ -n "$value" ]; then
+        if [ -s "$file" ] && [ "$(cat "$file")" != "$value" ]; then
+            echo "⚠️  $2 in .env differs from the stored value; using .env."
+            case "$2" in
+                DB_PASSWORD|DB_ROOT_PASSWORD)
+                    echo "   MySQL keeps the password it was created with. If login fails, see README > Troubleshooting." ;;
+                APP_KEY)
+                    echo "   Changing APP_KEY logs everyone out and breaks encrypted data." ;;
+            esac
+        fi
+        printf '%s' "$value" > "$file"
+    elif [ ! -s "$file" ]; then
+        php -r "$3" > "$file"
+        echo "🔑 generated $2"
+    fi
+    # Read by www-data, mysql and redis (different uids) in their containers.
+    chmod 644 "$file"
+}
+
+ensure app_key          APP_KEY              'echo "base64:".base64_encode(random_bytes(32));'
+ensure db_password      DB_PASSWORD          'echo bin2hex(random_bytes(24));'
+ensure db_root_password DB_ROOT_PASSWORD     'echo bin2hex(random_bytes(24));'
+ensure redis_password   REDIS_PASSWORD       'echo bin2hex(random_bytes(24));'
+ensure admin_password   LOOPS_ADMIN_PASSWORD 'echo bin2hex(random_bytes(10));'
+
+chown -R 33:33 "$STORAGE"
+echo "✅ init: secrets ready, storage owned by www-data"
